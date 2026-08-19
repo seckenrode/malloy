@@ -16,6 +16,14 @@ export class StageWriter {
   useCTE: boolean;
   stageNumber = 0;
 
+  /** Where each distinct stage body was first written, so a repeat can reuse
+   *  that stage's name instead of writing the body a second time. */
+  private firstUseOfBody = new Map<string, number>();
+
+  /** Positions holding a body that was already written under an earlier
+   *  stage's name. `combineStages` writes nothing for these. */
+  private repeatedStages = new Set<number>();
+
   constructor(
     useCTE = true,
     public parent: StageWriter | undefined
@@ -40,16 +48,32 @@ export class StageWriter {
     }
   }
 
+  /**
+   * Add a stage and return the name to read it by.
+   *
+   * A stage whose SQL matches one already added gets that stage's name, and
+   * the SQL is written into the query only once. Two identical bodies in one
+   * WITH list resolve every name they mention identically, so they select the
+   * same rows; see [doc/cte-reuse.md](../doc/cte-reuse.md), which also covers
+   * the one case this gets wrong (a body containing `rand()`) and why the
+   * repeat still occupies a position in `withs`.
+   */
   addStage(sql: string): string {
-    if (this.useCTE) {
-      this.withs.push(sql);
-      const stageName = this.nextName();
-      this.stageNames.push(stageName);
-      return stageName;
-    } else {
+    if (!this.useCTE) {
       this.withs[0] = sql;
       return indent(`\n(${sql})\n`);
     }
+    const position = this.withs.length;
+    this.withs.push(sql);
+    const firstUse = this.firstUseOfBody.get(sql);
+    if (firstUse === undefined) {
+      this.firstUseOfBody.set(sql, position);
+      this.stageNames.push(this.nextName());
+    } else {
+      this.repeatedStages.add(position);
+      this.stageNames.push(this.getName(firstUse));
+    }
+    return this.getName(position);
   }
 
   addUDF(
@@ -102,6 +126,9 @@ export class StageWriter {
         throw new Error(
           `Expected sql WITH to be present for stage ${lastStageName}.`
         );
+      }
+      if (this.repeatedStages.has(i)) {
+        continue;
       }
       w += `${prefix}${lastStageName} AS (\n${indent(sql)})\n`;
       prefix = ', ';

@@ -268,6 +268,25 @@ BigQuery/standardsql and Databricks (`cantPartitionWindowFunctionsOnExpressions`
 green duckdb precheck says nothing about them — run `ci-trino`/`ci-databricks`/
 `ci-bigquery` (or a single-dialect connection).
 
+#### One CTE per distinct stage
+
+`StageWriter` collects the statements a query compiles to and emits them as one
+`WITH` list. A stage whose SQL text matches one already added is given that
+stage's name instead of a new one, and its body is written once. This matters
+because a source defined as a query is compiled once per place it is joined, so
+without it two joins of a three-stage source produce six CTEs each read once —
+a shape no engine can collapse, since CTE reuse keys on a repeated *name*.
+
+A repeat still occupies a position in `withs` and `stageNames`, because
+`generateSQLStages`, `generateCoorelatedSubQuery` and `addPDT` all read the last
+element of `withs` as the writer's result. Reuse is per-`StageWriter`: a child
+writer emits its own `WITH` list into a different SQL scope.
+
+Text equality is the whole identity test, which is wrong for a body containing
+`rand()` or `USING SAMPLE` — two copies used to draw independently and now draw
+once. [`doc/cte-reuse.md`](../doc/cte-reuse.md) has the reasoning, including why
+`AS MATERIALIZED` is deliberately not emitted.
+
 ### 2. Expression Compiler (expression_compiler.ts)
 
 Compiles IR expression trees into SQL expressions.
@@ -359,7 +378,7 @@ src/model/
 ├── expression_compiler.ts        # Expression tree → SQL expressions
 ├── constant_expression_compiler.ts # Constant expression evaluation
 ├── filter_compilers.ts           # Filter compilation
-├── stage_writer.ts               # SQL stage/CTE writing
+├── stage_writer.ts               # SQL stage/CTE writing ([doc/cte-reuse.md](../doc/cte-reuse.md))
 ├── sql_block.ts                  # SQL block handling
 ├── sql_compiled.ts               # Compiled SQL output types
 ├── field_instance.ts             # Field instances during compilation
